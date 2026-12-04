@@ -12,13 +12,28 @@ import { AnnotationLayer, AnnotationToolbar, ANNOTATION_COLORS } from "./annotat
 
 const OPEN_STATUSES = new Set(["new", "in_work"]);
 
-// Держим кнопку в пределах окна: позиция хранится в пикселях и могла быть
-// сохранена на большом мониторе, а открыться — на маленьком.
-function clampFabPosition(x: number, y: number, width = 160, height = 40) {
+// Держим кнопку и окно в пределах окна: позиция хранится в пикселях и могла
+// быть сохранена на большом мониторе, а открыться — на маленьком.
+function clampToViewport(x: number, y: number, width = 160, height = 40) {
   return {
     x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - width - 8)),
     y: Math.min(Math.max(8, y), Math.max(8, window.innerHeight - height - 8)),
   };
+}
+
+function readStoredPosition(key: string): { x: number; y: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { x?: number; y?: number };
+    if (typeof parsed?.x === "number" && typeof parsed?.y === "number") {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // повреждённое значение — используем позицию по умолчанию
+  }
+  return null;
 }
 
 /**
@@ -38,6 +53,7 @@ export function UiCommentsWidget() {
     capture,
     annotations: annotationsEnabled,
     enabled,
+    zIndex,
     registryHref,
     onSent,
   } = useUiCommentsConfig();
@@ -49,19 +65,26 @@ export function UiCommentsWidget() {
   });
   // Позиция перетаскиваемой кнопки: {x, y} в пикселях от левого верхнего угла.
   const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      const raw = window.localStorage.getItem(fabKey);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as { x?: number; y?: number };
-      if (typeof parsed?.x === "number" && typeof parsed?.y === "number") {
-        return clampFabPosition(parsed.x, parsed.y);
-      }
-    } catch {
-      // повреждённое значение — используем позицию по умолчанию
-    }
-    return null;
+    const pos = readStoredPosition(fabKey);
+    return pos ? clampToViewport(pos.x, pos.y) : null;
   });
+  // Окно замечания тоже можно перетащить за заголовок: иначе оно закрывает
+  // часть экрана, и то, что за ним, не описать и не обвести.
+  const panelKey = `${storageKey}.panel`;
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(() =>
+    readStoredPosition(panelKey)
+  );
+  const panelRef = useRef<HTMLElement | null>(null);
+  const panelPosRef = useRef(panelPos);
+  panelPosRef.current = panelPos;
+  const panelDragRef = useRef<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const [panelDragging, setPanelDragging] = useState(false);
   const dragRef = useRef<{
     startX: number;
     startY: number;
@@ -88,7 +111,7 @@ export function UiCommentsWidget() {
   fabPosRef.current = fabPos;
 
   const clampFab = useCallback((x: number, y: number, el?: HTMLElement | null) => {
-    return clampFabPosition(x, y, el?.offsetWidth, el?.offsetHeight);
+    return clampToViewport(x, y, el?.offsetWidth, el?.offsetHeight);
   }, []);
 
   // Перетаскиваем кнопку: она не должна закрывать часть интерфейса.
@@ -140,6 +163,72 @@ export function UiCommentsWidget() {
     setOpenState(true);
   };
 
+  const savePanelPos = useCallback(
+    (pos: { x: number; y: number } | null) => {
+      try {
+        if (pos) window.localStorage.setItem(panelKey, JSON.stringify(pos));
+        else window.localStorage.removeItem(panelKey);
+      } catch {
+        // приватный режим — позиция просто не запомнится
+      }
+    },
+    [panelKey]
+  );
+
+  const clampPanel = (x: number, y: number) => {
+    const el = panelRef.current;
+    return clampToViewport(x, y, el?.offsetWidth, el?.offsetHeight);
+  };
+
+  // Перетаскиваем окно за заголовок. Кнопки в заголовке (свернуть) и любые
+  // поля не должны запускать перетаскивание.
+  const onPanelPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, label, summary")) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const rect = panel.getBoundingClientRect();
+    panelDragRef.current = {
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const onPanelPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    if (!drag) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    drag.moved = true;
+    setPanelDragging(true);
+    const next = clampPanel(drag.originX + dx, drag.originY + dy);
+    panelPosRef.current = next;
+    setPanelPos(next);
+  };
+  const onPanelPointerUp = (event: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    panelDragRef.current = null;
+    setPanelDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (!drag?.moved) return;
+    savePanelPos(panelPosRef.current);
+  };
+  // Двойной щелчок по заголовку возвращает окно в привычный правый нижний угол.
+  const onPanelDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, label, summary")) return;
+    panelPosRef.current = null;
+    setPanelPos(null);
+    savePanelPos(null);
+  };
+
   useEffect(() => {
     if (!enabled || open) return;
     // Кнопка появляется только после проверки сессии: в момент монтирования её
@@ -148,7 +237,7 @@ export function UiCommentsWidget() {
       const pos = fabPosRef.current;
       if (!pos) return;
       const el = document.querySelector<HTMLElement>(".uic-fab");
-      const next = clampFabPosition(pos.x, pos.y, el?.offsetWidth, el?.offsetHeight);
+      const next = clampToViewport(pos.x, pos.y, el?.offsetWidth, el?.offsetHeight);
       if (next.x === pos.x && next.y === pos.y) return;
       setFabPos(next);
       try {
@@ -162,22 +251,62 @@ export function UiCommentsWidget() {
 
   useEffect(() => {
     const onResize = () => {
-      const pos = fabPosRef.current;
-      if (!pos) return;
-      const el = document.querySelector<HTMLElement>(".uic-fab");
-      const next = clampFabPosition(pos.x, pos.y, el?.offsetWidth, el?.offsetHeight);
-      setFabPos(next);
-      try {
-        window.localStorage.setItem(fabKey, JSON.stringify(next));
-      } catch {
-        // приватный режим
+      const fab = fabPosRef.current;
+      if (fab) {
+        const el = document.querySelector<HTMLElement>(".uic-fab");
+        const next = clampToViewport(fab.x, fab.y, el?.offsetWidth, el?.offsetHeight);
+        if (next.x !== fab.x || next.y !== fab.y) {
+          setFabPos(next);
+          try {
+            window.localStorage.setItem(fabKey, JSON.stringify(next));
+          } catch {
+            // приватный режим
+          }
+        }
+      }
+      const panel = panelPosRef.current;
+      const panelEl = panelRef.current;
+      if (panel && panelEl) {
+        const next = clampToViewport(panel.x, panel.y, panelEl.offsetWidth, panelEl.offsetHeight);
+        if (next.x !== panel.x || next.y !== panel.y) {
+          panelPosRef.current = next;
+          setPanelPos(next);
+          savePanelPos(next);
+        }
       }
     };
     // Сразу после загрузки: позиция могла быть сохранена на большом мониторе.
     onResize();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [fabKey]);
+  }, [fabKey, savePanelPos]);
+
+  // После открытия окна и изменения его высоты (появилась разметка, ошибка,
+  // предупреждение) дожимаем позицию, чтобы окно не ушло за край экрана.
+  useEffect(() => {
+    if (!open) return;
+    const clampNow = () => {
+      const pos = panelPosRef.current;
+      const el = panelRef.current;
+      if (!pos || !el) return;
+      const next = clampToViewport(pos.x, pos.y, el.offsetWidth, el.offsetHeight);
+      if (next.x === pos.x && next.y === pos.y) return;
+      panelPosRef.current = next;
+      setPanelPos(next);
+      savePanelPos(next);
+    };
+    const frame = window.requestAnimationFrame(clampNow);
+    const el = panelRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return () => window.cancelAnimationFrame(frame);
+    }
+    const observer = new ResizeObserver(clampNow);
+    observer.observe(el);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [open, savePanelPos]);
 
   const openCount = useMemo(
     () => list.data.filter((item) => OPEN_STATUSES.has(item.status)).length,
@@ -324,7 +453,10 @@ export function UiCommentsWidget() {
       <div
         className="uic-root"
         data-ui-comment-skip=""
-        style={fabPos ? { left: fabPos.x, top: fabPos.y, right: "auto", bottom: "auto" } : undefined}
+        style={{
+          zIndex,
+          ...(fabPos ? { left: fabPos.x, top: fabPos.y, right: "auto", bottom: "auto" } : null),
+        }}
       >
         <button
           className={`uic-fab${dragging ? " is-dragging" : ""}`}
@@ -357,12 +489,32 @@ export function UiCommentsWidget() {
           color={color}
           annotations={annotations}
           onChange={setAnnotations}
+          zIndex={zIndex - 1}
         />
       )}
 
-      <div className="uic-root" data-ui-comment-skip="">
-        <section className="uic-panel" aria-label={labels.title}>
-          <header className="uic-head">
+      <div
+        className="uic-root"
+        data-ui-comment-skip=""
+        style={{
+          zIndex,
+          ...(panelPos ? { left: panelPos.x, top: panelPos.y, right: "auto", bottom: "auto" } : null),
+        }}
+      >
+        <section
+          ref={panelRef}
+          className={`uic-panel${panelDragging ? " is-dragging" : ""}`}
+          aria-label={labels.title}
+        >
+          <header
+            className="uic-head uic-drag-handle"
+            title="Перетащите окно за заголовок, чтобы увидеть, что за ним. Двойной щелчок вернёт его в угол."
+            onPointerDown={onPanelPointerDown}
+            onPointerMove={onPanelPointerMove}
+            onPointerUp={onPanelPointerUp}
+            onPointerCancel={onPanelPointerUp}
+            onDoubleClick={onPanelDoubleClick}
+          >
             <div>
               <strong>{labels.title}</strong>
               {contextLine && <div className="uic-context">{contextLine}</div>}

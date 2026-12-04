@@ -130,6 +130,9 @@ function ExtensionApp() {
         context,
         capture: nativeCapture,
         storageKey: "x3.ui-comments",
+        // На чужом сайте попапы и оверлеи бывают с z-index в тысячи: модуль
+        // должен оставаться выше них, иначе замечание не поставить.
+        zIndex: 100000,
         registryHref: buildRegistryHref(),
         onSent: (comment: UiComment) => {
           // Счётчик обновится по событию из модуля; здесь только журнал.

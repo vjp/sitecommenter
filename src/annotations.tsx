@@ -29,12 +29,15 @@ export function AnnotationLayer({
   color,
   annotations,
   onChange,
+  zIndex,
 }: {
   active: boolean;
   tool: AnnotationTool;
   color: string;
   annotations: Annotation[];
   onChange: (next: Annotation[]) => void;
+  /** Выше модальных окон хоста, но ниже окна замечания. */
+  zIndex?: number;
 }) {
   const { labels } = useUiCommentsConfig();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -113,7 +116,10 @@ export function AnnotationLayer({
     <div
       ref={containerRef}
       className={`uic-anno-layer${active && tool !== "pointer" ? " is-active" : ""}`}
-      style={{ cursor: active && tool !== "pointer" ? "crosshair" : "default" }}
+      style={{
+        cursor: active && tool !== "pointer" ? "crosshair" : "default",
+        ...(zIndex !== undefined ? { zIndex } : null),
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

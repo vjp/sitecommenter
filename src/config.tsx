@@ -31,6 +31,11 @@ export type UiCommentsConfig = {
   annotations?: boolean;
   /** Показывать плавающее окно. По умолчанию включено. */
   enabled?: boolean;
+  /**
+   * z-index окна и слоя разметки. Должен быть выше модальных окон хоста,
+   * иначе кнопку «Замечание» не нажать на экране с попапом. По умолчанию 1000.
+   */
+  zIndex?: number;
   /** Куда ведёт ссылка «Все замечания». По умолчанию `#/comments`. */
   registryHref?: string;
   /** Ссылка на экран из замечания. По умолчанию — сохранённый адрес. */
@@ -49,6 +54,7 @@ export type ResolvedUiCommentsConfig = {
   captureRoot: string;
   annotations: boolean;
   enabled: boolean;
+  zIndex: number;
   registryHref: string;
   screenHref: (comment: UiComment) => string;
   commentHref: (comment: UiComment) => string;
@@ -106,6 +112,7 @@ export function UiCommentsProvider({ config, children }: { config: UiCommentsCon
       captureRoot: config.captureRoot || "body",
       annotations: config.annotations !== false,
       enabled: config.enabled !== false,
+      zIndex: Number.isFinite(config.zIndex) ? Number(config.zIndex) : 1000,
       registryHref: config.registryHref || "#/comments",
       screenHref: config.screenHref || ((comment) => comment.url || comment.route || "#"),
       commentHref: config.commentHref || ((comment) => `#/comments?comment=${encodeURIComponent(comment.id)}`),
