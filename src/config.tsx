@@ -27,6 +27,13 @@ export type UiCommentsConfig = {
    * нативный снимок вкладки. По умолчанию — рендер DOM через html-to-image.
    */
   capture?: () => Promise<ScreenShot | null>;
+  /**
+   * Свой снимок всего экрана. По умолчанию — `getDisplayMedia`: браузер
+   * спрашивает, что снимать, и отдаёт монитор/окно/вкладку.
+   */
+  captureMonitor?: () => Promise<ScreenShot | null>;
+  /** Показывать кнопку «Снять монитор». По умолчанию включена. */
+  monitorCapture?: boolean;
   /** Разрешить разметку поверх экрана. По умолчанию включена. */
   annotations?: boolean;
   /** Показывать плавающее окно. По умолчанию включено. */
@@ -53,6 +60,7 @@ export type ResolvedUiCommentsConfig = {
   storageKey: string;
   captureRoot: string;
   annotations: boolean;
+  monitorCapture: boolean;
   enabled: boolean;
   zIndex: number;
   registryHref: string;
@@ -60,6 +68,7 @@ export type ResolvedUiCommentsConfig = {
   commentHref: (comment: UiComment) => string;
   labels: UiCommentsLabels;
   capture?: () => Promise<ScreenShot | null>;
+  captureMonitor?: () => Promise<ScreenShot | null>;
   onSent?: (comment: UiComment) => void;
 };
 
@@ -83,6 +92,14 @@ export const DEFAULT_LABELS: UiCommentsLabels = {
   sent: "Замечание сохранено — спасибо!",
   listLink: "Все замечания",
   shotToggle: "Снимок экрана",
+  monitorCapture: "Снять монитор",
+  monitorCapturing: "Снимаем монитор…",
+  monitorHint: "Снимок всего экрана: браузер спросит, что снимать.",
+  monitorAttached: "Снимок монитора приложен",
+  monitorRemove: "Убрать",
+  monitorCanceled: "Снимок монитора отменён — экран не выбран.",
+  monitorAnnotationsWarning:
+    "На снимок монитора разметка попадёт, только если окно браузера видно в кадре.",
   annotationTitle: "Разметка",
   annotationHint: "Обведите или подчеркните проблемное место — разметка попадёт на снимок",
   shotOnlyHint: "Можно не писать — достаточно снимка с разметкой",
@@ -111,6 +128,7 @@ export function UiCommentsProvider({ config, children }: { config: UiCommentsCon
       storageKey: config.storageKey || "ui-comments",
       captureRoot: config.captureRoot || "body",
       annotations: config.annotations !== false,
+      monitorCapture: config.monitorCapture !== false,
       enabled: config.enabled !== false,
       zIndex: Number.isFinite(config.zIndex) ? Number(config.zIndex) : 1000,
       registryHref: config.registryHref || "#/comments",
@@ -126,6 +144,7 @@ export function UiCommentsProvider({ config, children }: { config: UiCommentsCon
         },
       },
       capture: config.capture,
+      captureMonitor: config.captureMonitor,
       onSent: config.onSent,
     }),
     [config]

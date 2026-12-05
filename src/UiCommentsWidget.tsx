@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Annotation, AnnotationTool, UiComment } from "./types";
 import { useUiCommentsConfig } from "./config";
 import { useCommentsList } from "./useCommentsList";
-import { captureScreen } from "./capture";
+import { captureScreen, type ScreenShot } from "./capture";
+import { captureMonitor } from "./monitorCapture";
 import {
   UI_COMMENTS_CHANGED_EVENT,
   UI_COMMENTS_OPEN_EVENT,
@@ -19,6 +20,12 @@ function clampToViewport(x: number, y: number, width = 160, height = 40) {
     x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - width - 8)),
     y: Math.min(Math.max(8, y), Math.max(8, window.innerHeight - height - 8)),
   };
+}
+
+// Отмена выбора экрана — не ошибка: оператор просто закрыл диалог браузера.
+function isCaptureCanceled(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === "NotAllowedError" || name === "AbortError" || name === "NotFoundError";
 }
 
 function readStoredPosition(key: string): { x: number; y: number } | null {
@@ -51,6 +58,8 @@ export function UiCommentsWidget() {
     storageKey,
     captureRoot,
     capture,
+    captureMonitor: captureMonitorConfig,
+    monitorCapture,
     annotations: annotationsEnabled,
     enabled,
     zIndex,
@@ -104,6 +113,16 @@ export function UiCommentsWidget() {
   const [tool, setTool] = useState<AnnotationTool>("pointer");
   const [color, setColor] = useState(ANNOTATION_COLORS[0]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  // Снимок всего монитора: снимается сразу по кнопке (getDisplayMedia требует
+  // жеста), а при отправке используется вместо снимка вкладки.
+  const [monitorShot, setMonitorShot] = useState<ScreenShot | null>(null);
+  const [monitorBusy, setMonitorBusy] = useState(false);
+  const [monitorNote, setMonitorNote] = useState("");
+  const monitorSupported =
+    monitorCapture &&
+    (!!captureMonitorConfig ||
+      (typeof navigator !== "undefined" &&
+        typeof navigator.mediaDevices?.getDisplayMedia === "function"));
 
   const list = useCommentsList(api, {}, `${storageKey}:list`);
   const { reload } = list;
@@ -227,6 +246,47 @@ export function UiCommentsWidget() {
     panelPosRef.current = null;
     setPanelPos(null);
     savePanelPos(null);
+  };
+
+  // Новый рисунок относится к обычному снимку вкладки: снимок монитора уже
+  // сделан, наложить на него разметку нельзя — переключаемся обратно.
+  const applyAnnotations = (next: Annotation[]) => {
+    if (next.length > 0 && monitorShot) {
+      setMonitorShot(null);
+      setMonitorNote("");
+    }
+    setAnnotations(next);
+  };
+
+  const onMonitorCapture = async () => {
+    if (monitorBusy || busy) return;
+    setMonitorBusy(true);
+    setMonitorNote("");
+    setError("");
+    setFlash("");
+    setShotWarning("");
+    try {
+      const shot = captureMonitorConfig
+        ? await captureMonitorConfig()
+        : await captureMonitor({ hideSelector: "[data-ui-comment-skip]" });
+      if (!shot) {
+        setMonitorNote(labels.monitorCanceled);
+        return;
+      }
+      setMonitorShot(shot);
+      setWithShot(false);
+    } catch (err) {
+      if (isCaptureCanceled(err)) setMonitorNote(labels.monitorCanceled);
+      else setError(err instanceof Error ? err.message : "Не удалось снять монитор");
+    } finally {
+      setMonitorBusy(false);
+    }
+  };
+
+  const removeMonitorShot = () => {
+    setMonitorShot(null);
+    setMonitorNote("");
+    setWithShot(true);
   };
 
   useEffect(() => {
@@ -356,6 +416,8 @@ export function UiCommentsWidget() {
   useEffect(() => {
     setAnnotations([]);
     setTool("pointer");
+    setMonitorShot(null);
+    setMonitorNote("");
   }, [context.route]);
 
   // Метка для расширения браузера: если модуль уже встроен в приложение,
@@ -381,7 +443,7 @@ export function UiCommentsWidget() {
 
   const submit = async () => {
     if (busy) return;
-    const willCapture = withShot || annotations.length > 0;
+    const willCapture = withShot || annotations.length > 0 || !!monitorShot;
     if (!text.trim() && !willCapture) {
       setError("Опишите замечание или приложите снимок экрана");
       return;
@@ -393,7 +455,11 @@ export function UiCommentsWidget() {
     let screenshot: string | undefined;
     let viewportWidth = 0;
     let viewportHeight = 0;
-    if (withShot) {
+    if (monitorShot) {
+      screenshot = monitorShot.dataUrl;
+      viewportWidth = monitorShot.width;
+      viewportHeight = monitorShot.height;
+    } else if (withShot) {
       setStage(labels.capturing);
       try {
         const shot = capture
@@ -428,6 +494,9 @@ export function UiCommentsWidget() {
       setStage("");
       setAnnotations([]);
       setTool("pointer");
+      setMonitorShot(null);
+      setMonitorNote("");
+      setWithShot(true);
       setFlash(labels.sent);
       reload();
       notifyUiCommentsChanged();
@@ -488,7 +557,7 @@ export function UiCommentsWidget() {
           tool={tool}
           color={color}
           annotations={annotations}
-          onChange={setAnnotations}
+          onChange={applyAnnotations}
           zIndex={zIndex - 1}
         />
       )}
@@ -541,7 +610,7 @@ export function UiCommentsWidget() {
                 color={color}
                 onColor={setColor}
                 count={annotations.length}
-                onUndo={() => setAnnotations((prev) => prev.slice(0, -1))}
+                onUndo={() => applyAnnotations(annotations.slice(0, -1))}
                 onClear={() => setAnnotations([])}
               />
             </div>
@@ -556,8 +625,47 @@ export function UiCommentsWidget() {
               placeholder={labels.placeholder}
               autoFocus={!annotating}
             />
+            {monitorSupported && (
+              <div className="uic-monitor">
+                <button
+                  type="button"
+                  className="uic-btn"
+                  onClick={() => void onMonitorCapture()}
+                  disabled={busy || monitorBusy}
+                  title={labels.monitorHint}
+                >
+                  {monitorBusy ? labels.monitorCapturing : labels.monitorCapture}
+                </button>
+                {monitorShot ? (
+                  <>
+                    <span className="uic-monitor-note">
+                      {labels.monitorAttached} · {monitorShot.width}×{monitorShot.height}
+                    </span>
+                    <button
+                      type="button"
+                      className="uic-link uic-link-button"
+                      onClick={removeMonitorShot}
+                      disabled={busy}
+                    >
+                      {labels.monitorRemove}
+                    </button>
+                  </>
+                ) : (
+                  <span className="uic-hint">{labels.monitorHint}</span>
+                )}
+              </div>
+            )}
+            {monitorShot && (
+              <div className="uic-monitor-preview">
+                <img src={monitorShot.dataUrl} alt={labels.monitorAttached} />
+              </div>
+            )}
+            {monitorShot && annotations.length > 0 && (
+              <div className="uic-note">{labels.monitorAnnotationsWarning}</div>
+            )}
+            {monitorNote && <div className="uic-hint">{monitorNote}</div>}
             {shotWarning && <div className="uic-note">{shotWarning}</div>}
-            {!text.trim() && (withShot || annotations.length > 0) && (
+            {!text.trim() && (withShot || annotations.length > 0 || !!monitorShot) && (
               <div className="uic-hint">{labels.shotOnlyHint}</div>
             )}
             {flash && <div className="uic-flash">{flash}</div>}
@@ -571,11 +679,18 @@ export function UiCommentsWidget() {
           </div>
 
           <footer className="uic-foot">
-            <label className="uic-check" title="Снимок видимой области сохраняется вместе с замечанием">
+            <label
+              className="uic-check"
+              title={
+                monitorShot
+                  ? "Приложен снимок монитора — отдельный снимок вкладки не делается"
+                  : "Снимок видимой области сохраняется вместе с замечанием"
+              }
+            >
               <input
                 type="checkbox"
-                checked={withShot || annotations.length > 0}
-                disabled={busy || annotations.length > 0}
+                checked={!monitorShot && (withShot || annotations.length > 0)}
+                disabled={busy || !!monitorShot || annotations.length > 0}
                 onChange={(event) => setWithShot(event.target.checked)}
               />
               {labels.shotToggle}
@@ -587,7 +702,11 @@ export function UiCommentsWidget() {
             <button
               className="uic-btn uic-btn-primary"
               onClick={() => void submit()}
-              disabled={busy || (!text.trim() && !withShot && annotations.length === 0)}
+              disabled={
+                busy ||
+                monitorBusy ||
+                (!text.trim() && !withShot && annotations.length === 0 && !monitorShot)
+              }
             >
               {busy ? stage || labels.saving : labels.submit}
             </button>

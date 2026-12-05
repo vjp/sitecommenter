@@ -94,6 +94,13 @@ export type UiCommentsLabels = {
   sent: string;
   listLink: string;
   shotToggle: string;
+  monitorCapture: string;
+  monitorCapturing: string;
+  monitorHint: string;
+  monitorAttached: string;
+  monitorRemove: string;
+  monitorCanceled: string;
+  monitorAnnotationsWarning: string;
   annotationTitle: string;
   annotationHint: string;
   shotOnlyHint: string;
