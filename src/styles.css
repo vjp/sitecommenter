@@ -411,6 +411,9 @@
   color: var(--uic-accent-2); font: inherit; font-size: 11.5px; cursor: pointer;
 }
 .uic-card-link:hover { text-decoration: underline; }
+.uic-card-remove { color: var(--uic-danger); }
+.uic-card-remove:disabled { opacity: 0.55; cursor: default; }
+.uic-card-error { margin: -2px 0 7px; }
 
 .uic-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .uic-author { font-size: 12px; font-weight: 600; }

@@ -240,7 +240,12 @@ function CommentCard({
 
   const remove = async () => {
     if (busy || !api.remove) return;
-    if (!window.confirm("Удалить замечание безвозвратно?")) return;
+    const cleaned = item.text.trim().replace(/\s+/g, " ");
+    const preview = cleaned.slice(0, 80);
+    const question = preview
+      ? `Удалить замечание «${preview}${cleaned.length > 80 ? "…" : ""}» безвозвратно?`
+      : "Удалить замечание безвозвратно?";
+    if (!window.confirm(question)) return;
     setBusy(true);
     setError("");
     try {
@@ -277,7 +282,20 @@ function CommentCard({
         >
           {copied ? "Скопировано" : "Ссылка"}
         </button>
+        {canEdit && api.remove && (
+          <button
+            type="button"
+            className="uic-card-link uic-card-remove"
+            onClick={() => void remove()}
+            disabled={busy}
+            title="Удалить замечание безвозвратно"
+          >
+            Удалить
+          </button>
+        )}
       </div>
+
+      {error && <div className="uic-error uic-card-error">{error}</div>}
 
       <div className={`uic-card-text${item.text ? "" : " uic-muted"}`}>
         {item.text || labels.noText}
@@ -335,13 +353,7 @@ function CommentCard({
               placeholder="Что сделали или почему отклонили — текст увидят операторы"
             />
             <div className="uic-admin-actions">
-              {error && <span className="uic-error">{error}</span>}
               <span className="uic-grow" />
-              {api.remove && (
-                <button className="uic-btn" onClick={() => void remove()} disabled={busy}>
-                  Удалить
-                </button>
-              )}
               <button className="uic-btn uic-btn-primary" onClick={() => void save()} disabled={busy}>
                 {busy ? "Сохраняем…" : "Сохранить"}
               </button>
