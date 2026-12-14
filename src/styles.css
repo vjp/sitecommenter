@@ -271,6 +271,7 @@
 .uic-btn:disabled { opacity: 0.55; cursor: default; }
 .uic-btn-primary { background: var(--uic-accent); border-color: var(--uic-accent); color: #fff; }
 .uic-btn-primary:hover:not(:disabled) { background: var(--uic-accent-2); border-color: var(--uic-accent-2); color: #fff; }
+.uic-btn-small { padding: 5px 9px; font-size: 11.5px; }
 
 /* ---------- снимок монитора ---------- */
 
@@ -348,14 +349,24 @@
   border: 1px solid var(--uic-border);
   border-radius: 8px;
   background: var(--uic-panel);
+  font: inherit;
   font-size: 11.5px;
   color: var(--uic-muted);
+  text-align: left;
 }
 .uic-summary-card strong { font-size: 18px; font-weight: 600; color: var(--uic-text); }
 .uic-summary-card.is-warn { border-color: var(--uic-warn); }
 .uic-summary-card.is-accent { border-color: var(--uic-accent); }
 .uic-summary-card.is-ok { border-color: var(--uic-ok); }
 .uic-summary-card.is-muted { border-color: var(--uic-border-strong); }
+.uic-summary-card.is-clickable { cursor: pointer; }
+.uic-summary-card.is-clickable:hover { border-color: var(--uic-accent); }
+.uic-summary-card.is-active {
+  border-color: var(--uic-accent);
+  background: var(--uic-soft);
+  box-shadow: inset 0 0 0 1px var(--uic-accent);
+}
+.uic-summary-card.is-active strong { color: var(--uic-accent-2); }
 
 .uic-toolbar {
   display: flex;

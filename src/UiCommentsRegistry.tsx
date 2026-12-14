@@ -1,8 +1,67 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { UiComment, UiCommentStatus } from "./types";
 import { STATUS_ORDER, useUiCommentsConfig } from "./config";
 import { useCommentsList } from "./useCommentsList";
 import { notifyUiCommentsChanged, openUiCommentsWindow } from "./events";
+
+/** Фильтры реестра. `Все`/пустая строка означают «не ограничивать». */
+type RegistryFilters = {
+  status: string;
+  screen: string;
+  channel: string;
+  date: string;
+  q: string;
+  shotsOnly: boolean;
+};
+
+const EMPTY_FILTERS: RegistryFilters = {
+  status: "Все",
+  screen: "Все",
+  channel: "Все",
+  date: "",
+  q: "",
+  shotsOnly: false,
+};
+
+/** Query из hash (`#/comments?…`), а если его нет — обычный search. */
+function registryQuery(): URLSearchParams {
+  const hash = window.location.hash || "";
+  const at = hash.indexOf("?");
+  if (at >= 0) return new URLSearchParams(hash.slice(at + 1));
+  return new URLSearchParams(window.location.search);
+}
+
+function truthy(value: string | null): boolean {
+  return value === "1" || value === "true" || value === "yes";
+}
+
+/**
+ * Ссылка с того же экрана несёт `channel` и `date` рабочего пространства:
+ * из планировщика и проверок оператор попадает в реестр уже с фильтром.
+ * `unclear` и прочие чужие параметры игнорируем.
+ */
+function filtersFromQuery(params: URLSearchParams): RegistryFilters {
+  const status = params.get("status") || "";
+  return {
+    status: (STATUS_ORDER as string[]).includes(status) ? status : "Все",
+    screen: params.get("screen") || params.get("route") || "Все",
+    channel: params.get("channel") || "Все",
+    date: params.get("date") || "",
+    q: params.get("q") || "",
+    shotsOnly: truthy(params.get("shot")) || truthy(params.get("shots")),
+  };
+}
+
+function hasFilters(filters: RegistryFilters): boolean {
+  return (
+    filters.status !== "Все" ||
+    filters.screen !== "Все" ||
+    filters.channel !== "Все" ||
+    !!filters.date ||
+    !!filters.q.trim() ||
+    filters.shotsOnly
+  );
+}
 
 /**
  * Реестр замечаний: сводка, фильтры, снимки и ответы.
@@ -11,21 +70,23 @@ import { notifyUiCommentsChanged, openUiCommentsWindow } from "./events";
 export function UiCommentsRegistry() {
   const { api, labels, user } = useUiCommentsConfig();
   const library = useCommentsList(api, {}, "ui-comments:registry");
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState("Все");
-  const [screen, setScreen] = useState("Все");
-  const [targetId, setTargetId] = useState("");
+  const [filters, setFilters] = useState<RegistryFilters>(() => filtersFromQuery(registryQuery()));
+  const { status, screen, channel, date, q, shotsOnly } = filters;
+  const [targetId, setTargetId] = useState(() => (registryQuery().get("comment") || "").trim());
+
+  const update = useCallback((patch: Partial<RegistryFilters>) => {
+    setFilters((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   // Ссылка вида #/comments?comment=<id> открывает карточку и подсвечивает её.
   // Слушаем hashchange: переход по ссылке с того же экрана не перемонтирует
   // компонент, поэтому одного эффекта на монтирование мало.
   useEffect(() => {
     const read = () => {
-      const fromHash = new URLSearchParams(window.location.hash.split("?")[1] || "").get("comment");
-      const fromSearch = new URLSearchParams(window.location.search).get("comment");
-      setTargetId((fromHash || fromSearch || "").trim());
+      const params = registryQuery();
+      setTargetId((params.get("comment") || "").trim());
+      setFilters(filtersFromQuery(params));
     };
-    read();
     window.addEventListener("hashchange", read);
     window.addEventListener("popstate", read);
     return () => {
@@ -33,6 +94,25 @@ export function UiCommentsRegistry() {
       window.removeEventListener("popstate", read);
     };
   }, []);
+
+  // Фильтры живут в адресе: ссылкой на «новые замечания по каналу» можно
+  // поделиться, а переход из другого экрана сразу их применяет.
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (status !== "Все") params.set("status", status);
+    if (screen !== "Все") params.set("screen", screen);
+    if (channel !== "Все") params.set("channel", channel);
+    if (date) params.set("date", date);
+    if (q.trim()) params.set("q", q.trim());
+    if (shotsOnly) params.set("shot", "1");
+    if (targetId) params.set("comment", targetId);
+    const query = params.toString();
+    const path = (window.location.hash || "#/comments").split("?")[0] || "#/comments";
+    const next = `${path}${query ? `?${query}` : ""}`;
+    if (window.location.hash !== next) {
+      window.history.replaceState(null, "", next);
+    }
+  }, [status, screen, channel, date, q, shotsOnly, targetId]);
 
   useEffect(() => {
     if (!targetId || library.loading) return;
@@ -49,32 +129,69 @@ export function UiCommentsRegistry() {
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1], "ru"));
   }, [library.data]);
 
+  const channels = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const item of library.data) {
+      const value = item.channelId || item.channelName;
+      if (!value || seen.has(value)) continue;
+      seen.set(value, item.channelName || value);
+    }
+    return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1], "ru"));
+  }, [library.data]);
+
+  const dates = useMemo(() => {
+    const seen = new Set<string>();
+    for (const item of library.data) {
+      if (item.date) seen.add(item.date);
+    }
+    return [...seen].sort((a, b) => b.localeCompare(a));
+  }, [library.data]);
+
+  // Область: канал, день, экран и поиск. Счётчики считаем по ней, чтобы
+  // цифры на карточках совпадали с тем, что видно после клика.
+  const scope = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return library.data.filter((item) => {
+      if (screen !== "Все" && item.route !== screen) return false;
+      if (channel !== "Все" && item.channelId !== channel && item.channelName !== channel) return false;
+      if (date && item.date !== date) return false;
+      if (needle) {
+        const haystack =
+          `${item.text} ${item.author} ${item.authorUsername} ${item.routeTitle} ${item.channelName} ${item.channelId} ${item.resolution}`.toLowerCase();
+        if (!haystack.includes(needle)) return false;
+      }
+      return true;
+    });
+  }, [library.data, screen, channel, date, q]);
+
   const summary = useMemo(() => {
-    const count = (value: UiCommentStatus) => library.data.filter((item) => item.status === value).length;
+    const count = (value: UiCommentStatus) => scope.filter((item) => item.status === value).length;
     return {
-      total: library.data.length,
+      total: scope.length,
       new: count("new"),
       inWork: count("in_work"),
       fixed: count("fixed"),
       rejected: count("rejected"),
-      shots: library.data.filter((item) => item.hasScreenshot).length,
+      shots: scope.filter((item) => item.hasScreenshot).length,
     };
-  }, [library.data]);
+  }, [scope]);
 
   const rows = useMemo(
     () =>
-      library.data.filter((item) => {
+      scope.filter((item) => {
         if (status !== "Все" && item.status !== status) return false;
-        if (screen !== "Все" && item.route !== screen) return false;
-        if (q) {
-          const haystack =
-            `${item.text} ${item.author} ${item.routeTitle} ${item.channelName} ${item.resolution}`.toLowerCase();
-          if (!haystack.includes(q.toLowerCase())) return false;
-        }
+        if (shotsOnly && !item.hasScreenshot) return false;
         return true;
       }),
-    [library.data, status, screen, q]
+    [scope, status, shotsOnly]
   );
+
+  // Счётчики работают как фильтры, как в «Проверках» и «Операциях»:
+  // клик по статусу ставит его, повторный — снимает, «Со снимком» и статус
+  // взаимоисключающие.
+  const pickStatus = (value: string) => update({ status: value, shotsOnly: false });
+  const toggleShots = () => update({ shotsOnly: !shotsOnly, status: "Все" });
+  const resetFilters = () => setFilters({ ...EMPTY_FILTERS });
 
   return (
     <section className="uic-page">
@@ -96,12 +213,46 @@ export function UiCommentsRegistry() {
       </header>
 
       <div className="uic-summary">
-        <SummaryCard label="Всего" value={summary.total} />
-        <SummaryCard label={labels.statuses.new} value={summary.new} tone="warn" />
-        <SummaryCard label={labels.statuses.in_work} value={summary.inWork} tone="accent" />
-        <SummaryCard label={labels.statuses.fixed} value={summary.fixed} tone="ok" />
-        <SummaryCard label={labels.statuses.rejected} value={summary.rejected} tone="muted" />
-        <SummaryCard label="Со снимком" value={summary.shots} />
+        <SummaryCard
+          label="Всего"
+          value={summary.total}
+          active={status === "Все" && !shotsOnly}
+          onClick={() => pickStatus("Все")}
+        />
+        <SummaryCard
+          label={labels.statuses.new}
+          value={summary.new}
+          tone="warn"
+          active={status === "new"}
+          onClick={() => pickStatus(status === "new" ? "Все" : "new")}
+        />
+        <SummaryCard
+          label={labels.statuses.in_work}
+          value={summary.inWork}
+          tone="accent"
+          active={status === "in_work"}
+          onClick={() => pickStatus(status === "in_work" ? "Все" : "in_work")}
+        />
+        <SummaryCard
+          label={labels.statuses.fixed}
+          value={summary.fixed}
+          tone="ok"
+          active={status === "fixed"}
+          onClick={() => pickStatus(status === "fixed" ? "Все" : "fixed")}
+        />
+        <SummaryCard
+          label={labels.statuses.rejected}
+          value={summary.rejected}
+          tone="muted"
+          active={status === "rejected"}
+          onClick={() => pickStatus(status === "rejected" ? "Все" : "rejected")}
+        />
+        <SummaryCard
+          label="Со снимком"
+          value={summary.shots}
+          active={shotsOnly}
+          onClick={toggleShots}
+        />
       </div>
 
       <div className="uic-toolbar">
@@ -112,13 +263,13 @@ export function UiCommentsRegistry() {
           </svg>
           <input
             value={q}
-            onChange={(event) => setQ(event.target.value)}
+            onChange={(event) => update({ q: event.target.value })}
             placeholder="Поиск по тексту, автору, экрану"
           />
         </div>
         <label className="uic-field">
           <span>Статус</span>
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
+          <select value={status} onChange={(event) => update({ status: event.target.value, shotsOnly: false })}>
             <option>Все</option>
             {STATUS_ORDER.map((value) => (
               <option key={value} value={value}>
@@ -129,7 +280,7 @@ export function UiCommentsRegistry() {
         </label>
         <label className="uic-field">
           <span>Экран</span>
-          <select value={screen} onChange={(event) => setScreen(event.target.value)}>
+          <select value={screen} onChange={(event) => update({ screen: event.target.value })}>
             <option>Все</option>
             {screens.map(([route, title]) => (
               <option key={route} value={route}>
@@ -138,7 +289,41 @@ export function UiCommentsRegistry() {
             ))}
           </select>
         </label>
-        <span className="uic-toolbar-info">Найдено: {rows.length}</span>
+        {channels.length > 1 && (
+          <label className="uic-field">
+            <span>Канал</span>
+            <select value={channel} onChange={(event) => update({ channel: event.target.value })}>
+              <option>Все</option>
+              {channels.map(([value, title]) => (
+                <option key={value} value={value}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {dates.length > 1 && (
+          <label className="uic-field">
+            <span>День</span>
+            <select value={date} onChange={(event) => update({ date: event.target.value })}>
+              <option value="">Все</option>
+              {dates.map((value) => (
+                <option key={value} value={value}>
+                  {formatDate(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {hasFilters(filters) && (
+          <button type="button" className="uic-btn uic-btn-small" onClick={resetFilters}>
+            Сбросить фильтры
+          </button>
+        )}
+        <span className="uic-toolbar-info">
+          Найдено: {rows.length}
+          {rows.length !== library.data.length ? ` из ${library.data.length}` : ""}
+        </span>
       </div>
 
       <div className="uic-registry-scroll">
@@ -165,12 +350,30 @@ export function UiCommentsRegistry() {
   );
 }
 
-function SummaryCard({ label, value, tone }: { label: string; value: number; tone?: "warn" | "accent" | "ok" | "muted" }) {
+function SummaryCard({
+  label,
+  value,
+  tone,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number;
+  tone?: "warn" | "accent" | "ok" | "muted";
+  active?: boolean;
+  onClick: () => void;
+}) {
   return (
-    <div className={`uic-summary-card${tone ? ` is-${tone}` : ""}`}>
+    <button
+      type="button"
+      className={`uic-summary-card is-clickable${tone ? ` is-${tone}` : ""}${active ? " is-active" : ""}`}
+      onClick={onClick}
+      aria-pressed={!!active}
+      title={`Показать: ${label.toLowerCase()}`}
+    >
       <span>{label}</span>
       <strong>{value}</strong>
-    </div>
+    </button>
   );
 }
 
