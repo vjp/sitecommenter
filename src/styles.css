@@ -403,6 +403,7 @@
 .uic-registry-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px 18px; }
 .uic-cards { display: flex; flex-direction: column; gap: 10px; }
 .uic-empty { padding: 40px 16px; text-align: center; color: var(--uic-muted); font-size: 12px; }
+.uic-empty .uic-btn { margin-top: 10px; }
 
 .uic-card {
   padding: 12px 14px;

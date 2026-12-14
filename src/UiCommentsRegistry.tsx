@@ -193,6 +193,18 @@ export function UiCommentsRegistry() {
   const toggleShots = () => update({ shotsOnly: !shotsOnly, status: "Все" });
   const resetFilters = () => setFilters({ ...EMPTY_FILTERS });
 
+  // Что именно не нашлось: перечисляем фильтры, а не показываем сухое «пусто».
+  const filterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (status !== "Все") parts.push(`статус «${labels.statuses[status as UiCommentStatus] || status}»`);
+    if (shotsOnly) parts.push("только со снимком");
+    if (screen !== "Все") parts.push(`экран «${screens.find(([route]) => route === screen)?.[1] || screen}»`);
+    if (channel !== "Все") parts.push(`канал «${channels.find(([value]) => value === channel)?.[1] || channel}»`);
+    if (date) parts.push(`день ${formatDate(date)}`);
+    if (q.trim()) parts.push(`поиск «${q.trim()}»`);
+    return parts.join(", ");
+  }, [status, shotsOnly, screen, channel, date, q, screens, channels, labels.statuses]);
+
   return (
     <section className="uic-page">
       <header className="uic-page-head">
@@ -341,7 +353,18 @@ export function UiCommentsRegistry() {
             <div className="uic-empty">
               {library.loading
                 ? "Загружаем замечания…"
-                : library.error || (library.data.length === 0 ? labels.emptyRegistry : "По фильтрам ничего не найдено.")}
+                : library.error || (library.data.length === 0 ? labels.emptyRegistry : (
+                  <>
+                    <div>
+                      {filterSummary
+                        ? `По фильтрам ничего не найдено: ${filterSummary}.`
+                        : "По фильтрам ничего не найдено."}
+                    </div>
+                    <button type="button" className="uic-btn uic-btn-small" onClick={resetFilters}>
+                      Сбросить фильтры
+                    </button>
+                  </>
+                ))}
             </div>
           )}
         </div>
